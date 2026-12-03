@@ -79,29 +79,50 @@ class PaymentController extends Controller
             }
         }
 
+        // Recheck availability before creating an invoice. The same check is
+        // repeated under row locks inside the reservation transaction below.
+        if (!$id_pengelola) {
+            $guestCount = (int) ($dataReservasi['jumlahTamu'] ?? $dataReservasi['jumlah_tamu'] ?? 1);
+            $availableIds = app(\App\Support\TableAvailability::class)
+                ->selectTableIds((string) $ruangan, (string) $dataReservasi['tanggal'], (string) $dataReservasi['waktu'], $guestCount);
+            if (empty($availableIds)) {
+                return redirect()->route('reservasi')
+                    ->with('gagal', 'Meja pada area tersebut tidak lagi mencukupi. Silakan pilih waktu atau area lain.');
+            }
+            $mejaDipilih = $availableIds;
+        } else {
+            $mejaDipilih = is_array($mejaDipilih) ? $mejaDipilih : [$mejaDipilih];
+        }
+
         // Siapkan data untuk invoice
         foreach ($keranjang as $item) {
-            // Gabungkan nama menu dengan catatannya jika ada
+            $variasi = $item['variasi'] ?? [[
+                'catatan' => $item['catatan'] ?? '-',
+                'qty' => (int) ($item['qty'] ?? 1),
+            ]];
 
-            $namaMenu = $item['nama'];
-            if (!empty($item['catatan'])) {
-                $namaMenu .= ' (' . $item['catatan'] . ')';
+            foreach ($variasi as $varian) {
+                $qtyVarian = (int) ($varian['qty'] ?? 0);
+                if ($qtyVarian < 1) {
+                    continue;
+                }
+
+                $namaMenu = $item['nama'];
+                $catatanVarian = trim((string) ($varian['catatan'] ?? '-'));
+                if ($catatanVarian !== '' && $catatanVarian !== '-') {
+                    $namaMenu .= ' (' . $catatanVarian . ')';
+                }
+                $menuList[] = $namaMenu . ' x' . $qtyVarian;
+
+                $xenditItems[] = [
+                    'name' => (string) Str::limit($namaMenu, 50, '...'),
+                    'price' => (float) $item['harga'],
+                    'quantity' => $qtyVarian,
+                    'category' => (string) ($item['kategori'] ?? 'Makanan & Minuman'),
+                ];
+
+                $totalAmount += ($item['harga'] * $qtyVarian);
             }
-            $menuList[] = $namaMenu . ' x' . $item['qty'];
-
-
-            // Untuk deskripsi ringkas (tetap pertahankan sebagai cadangan data)
-
-            // PERBAIKAN UTAMA: Setiap item wajib dibungkus dengan Class `InvoiceItem` baru
-            $xenditItems[] = [
-                'name'     => (string) Str::limit($namaMenu, 50, '...'),
-                'price'    => (float) $item['harga'],
-                'quantity' => (int) $item['qty'],
-                'category' => (string) ($item['kategori'] ?? 'Makanan & Minuman')
-            ];
-
-            // Hitung total harga
-            $totalAmount += ($item['harga'] * $item['qty']);
         }
 
         $totalAmount = round($totalAmount / 2, 0);
@@ -149,7 +170,22 @@ class PaymentController extends Controller
             $urlGagal = url(route('admin.transaksiLangsung'));;
         }
 
+        DB::beginTransaction();
+
         try {
+            // Lock and revalidate table rows before creating the invoice. Locks
+            // remain held until the reservation and pivot rows are committed.
+            if (!$id_pengelola) {
+                $guestCount = (int) ($dataReservasi['jumlahTamu'] ?? $dataReservasi['jumlah_tamu'] ?? 1);
+                $mejaDipilih = app(\App\Support\TableAvailability::class)
+                    ->selectTableIds((string) $ruangan, (string) $dataReservasi['tanggal'], (string) $dataReservasi['waktu'], $guestCount, true);
+                if (empty($mejaDipilih)) {
+                    DB::rollBack();
+                    return redirect()->route('reservasi')
+                        ->with('gagal', 'Meja baru saja dipesan pelanggan lain. Silakan pilih waktu atau area lain.');
+                }
+            }
+
             // KIRIM KE XENDIT UNTUK BUAT INVOICE
             $apiInstance = new InvoiceApi();
             $createInvoiceRequest = new CreateInvoiceRequest([
@@ -174,8 +210,6 @@ class PaymentController extends Controller
             // primary key id_reservasi (bukan primary key default `id`).
             // XENDIT_PENDING menjaga kompatibilitas dengan database lama yang
             // masih memiliki bukti_pembayaran NOT NULL.
-            DB::beginTransaction();
-
             $reservasiData = [
                 'id_pelanggan'     => $id_pelanggan,
                 'tanggal'          => $dataReservasi['tanggal'],
@@ -186,17 +220,27 @@ class PaymentController extends Controller
             ];
 
             if (Schema::hasColumn('reservasi', 'status_kehadiran')) {
-                $reservasiData['status_kehadiran'] = 'belum_hadir';
+                $waktuReservasi = \Illuminate\Support\Carbon::parse($dataReservasi['tanggal'] . ' ' . $dataReservasi['waktu']);
+                // Reservasi yang dibuat dalam rentang 3 hari ke depan tidak
+                // memerlukan konfirmasi pelanggan; tandai sebagai hadir otomatis.
+                $reservasiData['status_kehadiran'] = $waktuReservasi->greaterThan(now())
+                    && $waktuReservasi->lessThanOrEqualTo(now()->copy()->addDays(3))
+                    ? 'hadir'
+                    : 'belum_hadir';
             }
 
             $reservasi = reservasi::create($reservasiData);
 
             $id_reservasi = $reservasi->getKey();
 
-            DB::table('reservasi_meja')->insert([
-                'id_reservasi'     => $id_reservasi,
-                'id_meja'          => $mejaDipilih,
-            ]);
+            $pivotRows = [];
+            foreach ((array) $mejaDipilih as $tableId) {
+                $pivotRows[] = [
+                    'id_reservasi' => $id_reservasi,
+                    'id_meja' => $tableId,
+                ];
+            }
+            DB::table('reservasi_meja')->insert($pivotRows);
 
             DB::table('transaksi')->insert([
                 'id_transaksi'      => $externalId,
@@ -212,12 +256,24 @@ class PaymentController extends Controller
             ]);
 
             foreach ($keranjang as $item) {
-                DetailPesanan::insert([
-                    'id_transaksi' => $externalId,
-                    'id_menu'      => $item['id'],
-                    'qty'          => $item['qty'],
-                    'catatan'      => $item['catatan'] ?? null,
-                ]);
+                $variasi = $item['variasi'] ?? [[
+                    'catatan' => $item['catatan'] ?? '-',
+                    'qty' => (int) ($item['qty'] ?? 1),
+                ]];
+
+                foreach ($variasi as $varian) {
+                    $qtyVarian = (int) ($varian['qty'] ?? 0);
+                    if ($qtyVarian < 1) {
+                        continue;
+                    }
+
+                    DetailPesanan::insert([
+                        'id_transaksi' => $externalId,
+                        'id_menu' => $item['id'],
+                        'qty' => $qtyVarian,
+                        'catatan' => $varian['catatan'] ?? null,
+                    ]);
+                }
             }
 
             DB::commit();
@@ -271,7 +327,7 @@ class PaymentController extends Controller
         // jadi kalau pengelola nambah kategori baru di DB, tab-nya otomatis muncul.
         $kategoriList = $menus->pluck('kategori')->unique()->values();
         // dd($keranjang);
-        return view('admin.transaksiLangsung', [
+        return view('Admin.transaksiLangsung', [
             'id_transaksi' => $id,
             'menus'        => $menus,
             'kategoriList' => $kategoriList,

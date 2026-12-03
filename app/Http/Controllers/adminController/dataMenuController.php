@@ -70,16 +70,9 @@ class dataMenuController extends Controller
     {
         $menu = menuModel::findOrFail($id);
 
-        $duplicate = menuModel::whereRaw('LOWER(nama_menu) = LOWER(?)', [trim($request->nama_menu)])
-            ->where('id_menu', '!=', $id)
-            ->exists();
-        if ($duplicate) {
-            return back()->withInput()->with('gagal', 'Nama menu sudah digunakan. Gunakan nama menu lain.');
-        }
-
         // Hapus gambar dari storage
-        if ($menu->gambar && Storage::disk('public')->exists($menu->gambar)) {
-            Storage::disk('public')->delete($menu->gambar);
+        if ($menu->gambar && Storage::disk((config('filesystems.default') === 'local' ? 'public' : config('filesystems.default')))->exists($menu->gambar)) {
+            Storage::disk((config('filesystems.default') === 'local' ? 'public' : config('filesystems.default')))->delete($menu->gambar);
         }
 
         $menu->delete();
@@ -118,7 +111,7 @@ class dataMenuController extends Controller
             }
 
             $namaFile = Str::random(10) . '.' . $request->gambar->extension();
-            $menu->gambar = $request->gambar->storeAs('menu', $namaFile, 'public');
+            $menu->gambar = $request->gambar->storeAs('menu', $namaFile, (config('filesystems.default') === 'local' ? 'public' : config('filesystems.default')));
         }
 
         
@@ -182,7 +175,7 @@ class dataMenuController extends Controller
 
         // Simpan gambar
         $namaFile = Str::random(10) . '.' . $request->gambar->extension();
-        $path = $request->gambar->storeAs('menu', $namaFile, 'public');
+        $path = $request->gambar->storeAs('menu', $namaFile, (config('filesystems.default') === 'local' ? 'public' : config('filesystems.default')));
 
         // dd($request->all());
 

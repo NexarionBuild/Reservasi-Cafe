@@ -10,7 +10,7 @@ use App\Http\Controllers\LoginController;
 use App\Http\Controllers\MenuController;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\PesananController;
-use App\Http\Controllers\regisController;
+use App\Http\Controllers\RegisController;
 use App\Http\Controllers\reservasiController;
 use App\Http\Controllers\XenditCallbackController;
 // use Illuminate\Foundation\Configuration\Middleware;
@@ -103,6 +103,8 @@ Route::get('/download-transaksi/{id}', [App\Http\Controllers\reservasiController
 
 
 Route::get('/riwayat-transaksi', [App\Http\Controllers\PesananController::class, 'riwayat'])->name('pesanan.riwayat');
+Route::post('/riwayat-transaksi/{id_transaksi}/konfirmasi-kehadiran', [PesananController::class, 'konfirmasiKehadiranPelanggan'])->name('pelanggan.reservasi.hadir');
+Route::post('/riwayat-transaksi/{id_transaksi}/batalkan-reservasi', [PesananController::class, 'batalkanReservasiPelanggan'])->name('pelanggan.reservasi.batal');
 Route::get('/riwayat-transaksi/download/{id_transaksi}', [PesananController::class, 'downloadNota'])->name('pesanan.download');
 
 Route::post('/transaksi/set-gagal', [App\Http\Controllers\reservasiController::class, 'setTransaksiGagal'])->name('transaksi.set-gagal');
@@ -159,9 +161,8 @@ Route::delete('/admin/hapus-reservasi/{id}', [dataReservasi::class, 'hapusReserv
 Route::get('/admin/data-reservasi/{id}/detail', [dataReservasi::class, 'detail'])->name('detailReservasi');
 Route::get('/admin/data-reservasi/{id}/detail-json', [dataReservasi::class, 'detailJson']);
 Route::post('/admin/transaksi/{id}/validasi', [dataReservasi::class, 'validasiTransaksi'])->name('transaksi.validasi');
-Route::post('/admin/reservasi/{id}/kehadiran', [dataReservasi::class, 'konfirmasiKehadiran'])->name('reservasi.kehadiran');
+// Konfirmasi kehadiran sekarang dilakukan oleh pelanggan melalui riwayat transaksi.
 Route::delete('/admin/transaksi/{id}/hapus', [dataReservasi::class, 'hapusTransaksi'])->name('transaksi.hapus');
-Route::post('/admin/transaksi-selesai', [dataReservasi::class, 'ubahStatusTransaksi'])->name('kosongkan.meja');
 Route::get('/admin/data-reservasi/tambah-menu/{id}', [PaymentController::class, 'TambahanMenu'])->name('tambahan-menu');
 
 
@@ -175,6 +176,8 @@ Route::get('/admin/form-meja', [MejaController::class, 'showFormMeja'])->name('d
 
 
 Route::post('/admin/data-meja', [mejaController::class, 'store'])->name('dataMeja.store');
+Route::get('/admin/data-meja/{id}/edit', [mejaController::class, 'edit'])->name('dataMeja.edit');
+Route::put('/admin/data-meja/{id}', [mejaController::class, 'update'])->name('dataMeja.update');
 Route::delete('/admin/data-meja/{id}/hapus', [mejaController::class, 'destroy'])->name('dataMeja.destroy');
 // Route::post('/admin/data-meja/add/', [dataReservasi::class, 'dataMeja'])->name('dataMeja.add');
 

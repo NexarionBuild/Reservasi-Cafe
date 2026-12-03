@@ -5,7 +5,7 @@
 @section('content')
 
     @if (session('success'))
-        <div class="mb-4 flex items-center bg-green-100 border-l-4 border-green-500 text-green-700 p-4 rounded shadow-md animate-pulse"
+        <div class="mb-4 flex items-center gap-3 rounded-lg border border-green-300 bg-green-50 px-4 py-3 text-green-700 shadow-sm"
             role="alert">
             <span class="material-symbols-outlined mr-2">check_circle</span>
             <p class="font-medium">{{ session('success') }}</p>
@@ -13,7 +13,7 @@
     @endif
 
     @if (session('gagal'))
-        <div class="mb-4 flex items-center bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded shadow-md animate-bounce"
+        <div class="mb-4 flex items-center gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-red-700 shadow-sm"
             role="alert">
             <span class="material-icons mr-2">error_outline</span>
             <p class="font-medium">{{ session('gagal') }}</p>
@@ -104,17 +104,16 @@
                                 </td>
 
                                 <td class="px-4 py-3 text-center">
-                                    {{ $r->kode_meja ?? '-' }}
+                                    {{ $r->meja->pluck('kode_meja')->implode(', ') ?: '-' }}
                                 </td>
 
                                 <td class="px-4 py-3 text-center">
-                                    @if (($r->status_kehadiran ?? 'belum_hadir') === 'hadir')
+                                    @if (strtolower((string) ($r->status_kehadiran ?? '')) === 'hadir')
                                         <span class="px-2 py-1 rounded bg-green-100 text-green-700">Hadir</span>
+                                    @elseif (strtolower((string) ($r->status_kehadiran ?? '')) === 'dibatalkan' || strtolower((string) ($r->status ?? '')) === 'batal')
+                                        <span class="px-2 py-1 rounded bg-red-100 text-red-700">Dibatalkan</span>
                                     @else
-                                        <form method="POST" action="{{ route('reservasi.kehadiran', $r->id_reservasi) }}">
-                                            @csrf
-                                            <button type="submit" class="px-2 py-1 rounded bg-amber-500 hover:bg-amber-600 text-white">Konfirmasi hadir</button>
-                                        </form>
+                                        <span class="px-2 py-1 rounded bg-gray-100 text-gray-700">Belum dikonfirmasi</span>
                                     @endif
                                 </td>
 

@@ -3,6 +3,7 @@
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Console\Scheduling\Schedule;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -11,10 +12,13 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__ . '/../routes/console.php',
         health: '/up',
     )
+    ->withSchedule(function (Schedule $schedule): void {
+        $schedule->command('reservasi:auto-cancel-unconfirmed')->everyMinute();
+    })
     ->withMiddleware(function (Middleware $middleware): void {
         // DI SINI TEMPAT YANG BENAR
         $middleware->validateCsrfTokens(except: [
-            'api/xendit/callback'
+            'xendit/callback'
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

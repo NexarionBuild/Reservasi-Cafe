@@ -23,10 +23,28 @@ class PesananController extends Controller
         // 2. QUERY TRANSAKSI AKTIF / BERJALAN (Termasuk status 'menunggu')
         // ========================================================
         $pesananSukses = DB::table('transaksi')
-            ->where('id_pelanggan', $idPelanggan)
-            ->whereIn(DB::raw('LOWER(status)'), ['menunggu', 'tervalidasi','selesai']) 
-            ->orderBy('id_transaksi', 'desc')
+            ->leftJoin('reservasi', 'reservasi.id_reservasi', '=', 'transaksi.id_reservasi')
+            ->where('transaksi.id_pelanggan', $idPelanggan)
+            ->whereIn(DB::raw('LOWER(transaksi.status)'), ['menunggu', 'tervalidasi', 'selesai'])
+            ->select(
+                'transaksi.*',
+                'reservasi.tanggal as tanggal_reservasi',
+                'reservasi.waktu as waktu_reservasi',
+                'reservasi.status_kehadiran',
+                'reservasi.id_reservasi as reservasi_id'
+            )
+            ->orderBy('transaksi.id_transaksi', 'desc')
             ->get();
+
+        $tanggalHariIni = now()->startOfDay();
+        foreach ($pesananSukses as $transaksi) {
+            $tanggalWaktuReservasi = ($transaksi->tanggal_reservasi && $transaksi->waktu_reservasi)
+                ? \Illuminate\Support\Carbon::parse($transaksi->tanggal_reservasi . ' ' . $transaksi->waktu_reservasi)
+                : null;
+            $transaksi->aksi_reservasi_tersedia = $tanggalWaktuReservasi
+                && now()->lessThan($tanggalWaktuReservasi->copy()->subDays(3))
+                && !in_array(strtolower((string) $transaksi->status_kehadiran), ['dibatalkan', 'hadir'], true);
+        }
 
         // dd($pesananSukses);
 
@@ -43,9 +61,17 @@ class PesananController extends Controller
         // 3. QUERY TRANSAKSI GAGAL / BATAL
         // ========================================================
         $pesananGagal = DB::table('transaksi')
-            ->where('id_pelanggan', $idPelanggan)
-            ->whereIn(DB::raw('LOWER(status)'), ['batal', 'gagal', 'expired'])
-            ->orderBy('id_transaksi', 'desc')
+            ->leftJoin('reservasi', 'reservasi.id_reservasi', '=', 'transaksi.id_reservasi')
+            ->where('transaksi.id_pelanggan', $idPelanggan)
+            ->whereIn(DB::raw('LOWER(transaksi.status)'), ['batal', 'gagal', 'expired'])
+            ->select(
+                'transaksi.*',
+                'reservasi.tanggal as tanggal_reservasi',
+                'reservasi.waktu as waktu_reservasi',
+                'reservasi.status_kehadiran',
+                'reservasi.id_reservasi as reservasi_id'
+            )
+            ->orderBy('transaksi.id_transaksi', 'desc')
             ->get();
 
         // Ambil data detail item menu untuk setiap transaksi gagal
@@ -61,6 +87,78 @@ class PesananController extends Controller
         return view('User.riwayat-pesanan', compact('pesananSukses', 'pesananGagal'));
     }
 
+
+    public function konfirmasiKehadiranPelanggan($idTransaksi)
+    {
+        return $this->ubahStatusReservasiPelanggan($idTransaksi, 'hadir');
+    }
+
+    public function batalkanReservasiPelanggan($idTransaksi)
+    {
+        return $this->ubahStatusReservasiPelanggan($idTransaksi, 'dibatalkan');
+    }
+
+    private function ubahStatusReservasiPelanggan($idTransaksi, string $aksi)
+    {
+        $idPelanggan = session('id_pelanggan');
+        if (!$idPelanggan) {
+            return redirect()->route('login')->with('gagal', 'Silakan login terlebih dahulu.');
+        }
+
+        $transaksi = DB::table('transaksi')
+            ->where('id_transaksi', $idTransaksi)
+            ->where('id_pelanggan', $idPelanggan)
+            ->first();
+
+        if (!$transaksi || !$transaksi->id_reservasi) {
+            return redirect()->route('pesanan.riwayat')->with('gagal', 'Data reservasi tidak ditemukan.');
+        }
+
+        $reservasi = DB::table('reservasi')
+            ->where('id_reservasi', $transaksi->id_reservasi)
+            ->where('id_pelanggan', $idPelanggan)
+            ->first();
+
+        if (!$reservasi) {
+            return redirect()->route('pesanan.riwayat')->with('gagal', 'Reservasi tidak ditemukan.');
+        }
+
+        $tanggalWaktuReservasi = \Illuminate\Support\Carbon::parse($reservasi->tanggal . ' ' . $reservasi->waktu);
+        $batasKonfirmasi = $tanggalWaktuReservasi->copy()->subDays(3);
+
+        if (now()->greaterThanOrEqualTo($batasKonfirmasi)) {
+            return redirect()->route('pesanan.riwayat')->with('gagal', 'Pembatalan hanya tersedia untuk reservasi minimal 3 hari sebelum tanggal reservasi. Reservasi hari ini hingga H+3 tidak dapat dibatalkan. Dimohon hadir sesuai jadwal reservasi yang telah ditentukan.');
+        }
+
+        if (strtolower((string) $reservasi->status_kehadiran) === 'dibatalkan' || strtolower((string) $transaksi->status) === 'batal') {
+            return redirect()->route('pesanan.riwayat')->with('gagal', 'Reservasi ini sudah dibatalkan. Konfirmasi kehadiran tidak dapat dilakukan.');
+        }
+
+        if ($aksi === 'dibatalkan') {
+            if (strtolower((string) $reservasi->status_kehadiran) === 'hadir') {
+                return redirect()->route('pesanan.riwayat')->with('gagal', 'Reservasi yang sudah dikonfirmasi hadir tidak dapat dibatalkan melalui fitur ini.');
+            }
+
+            DB::transaction(function () use ($reservasi, $transaksi) {
+                DB::table('reservasi')
+                    ->where('id_reservasi', $reservasi->id_reservasi)
+                    ->update(['status_kehadiran' => 'dibatalkan', 'updated_at' => now()]);
+
+                DB::table('transaksi')
+                    ->where('id_reservasi', $reservasi->id_reservasi)
+                    ->whereIn(DB::raw('LOWER(status)'), ['menunggu', 'tervalidasi', 'selesai'])
+                    ->update(['status' => 'batal', 'updated_at' => now()]);
+            });
+
+            return redirect()->route('pesanan.riwayat')->with('success', 'Reservasi berhasil dibatalkan.');
+        }
+
+        DB::table('reservasi')
+            ->where('id_reservasi', $reservasi->id_reservasi)
+            ->update(['status_kehadiran' => 'hadir', 'updated_at' => now()]);
+
+        return redirect()->route('pesanan.riwayat')->with('success', 'Kehadiran Anda berhasil dikonfirmasi.');
+    }
 
     public function downloadNota($id_transaksi)
     {
@@ -86,24 +184,19 @@ class PesananController extends Controller
 
         // 2. Ambil data reservasi pendukung (meja/ruangan) berdasarkan id_reservasi yang ada di transaksi
         $reservasi = DB::table('reservasi')->where('id_reservasi', $transaksi->id_reservasi)->first();
-        $reservasi_meja = DB::table('reservasi_meja')->where('id_reservasi', $transaksi->id_reservasi)->first();
-
+        $daftarMeja = collect();
         $meja = null;
         $ruangan = null;
 
         if ($reservasi) {
-            
-            $foreignKeyMeja = $reservasi_meja->id_meja ?? null; 
+            $daftarMeja = DB::table('reservasi_meja')
+                ->join('meja', 'reservasi_meja.id_meja', '=', 'meja.id_meja')
+                ->where('reservasi_meja.id_reservasi', $transaksi->id_reservasi)
+                ->orderBy('meja.kode_meja')
+                ->get(['meja.kode_meja', 'meja.ruangan']);
 
-            if ($foreignKeyMeja) {
-                $m = DB::table('meja')->where('id_meja', $foreignKeyMeja)->first();
-                $meja = $m->kode_meja;
-                $ruangan = $m->ruangan;
-                // Ambil data ruangan jika meja terhubung dengan ruangan
-                // if ($meja && isset($meja->id_ruangan)) {
-                //     $ruangan = DB::table('ruangan')->where('id_ruangan', $meja->id_ruangan)->first();
-                // }
-            }
+            $meja = $daftarMeja->pluck('kode_meja')->implode(', ');
+            $ruangan = $daftarMeja->pluck('ruangan')->unique()->implode(', ');
         }
 
         // 3. Ambil data menu yang dibeli dari tabel detail_pesanan (bukan session keranjang)

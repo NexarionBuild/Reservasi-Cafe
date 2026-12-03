@@ -100,62 +100,98 @@ class MenuController extends Controller
     {
         $userId = session('id_pelanggan');
 
-        // dd($request->all());
-
         if (!$userId) {
-            return redirect()
-                ->route('login')
+            return redirect()->route('login')
                 ->with('warning', 'Harap login terlebih dahulu sebelum menambahkan menu ke keranjang.');
         }
 
-        $menu = menuModel::findOrFail($request->id);
-        $qtyRequest = $request->qty ?? 1;
+        $menu = menuModel::findOrFail($request->input('id'));
+        $qtyRequest = max(1, (int) $request->input('qty', 1));
+        $catatan = $request->filled('level_pedas')
+            ? trim((string) $request->input('level_pedas'))
+            : (implode(', ', array_filter([
+                $request->input('temperature'),
+                $request->input('sugar_level'),
+                $request->input('ice_level'),
+            ])) ?: '-');
 
-        if ($qtyRequest > $menu->stok) {
+        $cartKey = 'keranjang_' . $userId;
+        $keranjang = session()->get($cartKey, []);
+
+        // Pastikan data lama berbentuk daftar berurutan sebelum diproses.
+        $keranjang = is_array($keranjang) ? array_values($keranjang) : [];
+        $menuIndex = null;
+        $qtyMenuSaatIni = 0;
+        $variasi = [];
+
+        foreach ($keranjang as $index => $item) {
+            if ((string) ($item['id'] ?? '') !== (string) $menu->id_menu) {
+                continue;
+            }
+
+            $menuIndex = $menuIndex ?? $index;
+            $itemVariasi = $item['variasi'] ?? [[
+                'catatan' => $item['catatan'] ?? '-',
+                'qty' => (int) ($item['qty'] ?? 1),
+            ]];
+
+            foreach ($itemVariasi as $varian) {
+                $varianQty = max(0, (int) ($varian['qty'] ?? 0));
+                if ($varianQty === 0) {
+                    continue;
+                }
+
+                $qtyMenuSaatIni += $varianQty;
+                $variasi[] = [
+                    'catatan' => (string) ($varian['catatan'] ?? '-'),
+                    'qty' => $varianQty,
+                ];
+            }
+        }
+
+        if ($qtyMenuSaatIni + $qtyRequest > (int) $menu->stok) {
             return back()->with('gagal', 'Stok "' . $menu->nama_menu . '" hanya tersisa ' . $menu->stok);
         }
 
-        $cartKey = 'keranjang_' . $userId;
-        $keranjang = session($cartKey, []);
-        $found = false;
-
-        foreach ($keranjang as $index => $item) {
-            if ($item['id'] == $menu->id_menu &&  ($item['catatan'] == $request->temperature . ', ' . $request->sugar_level . ', ' . $request->ice_level || $item['catatan'] == $request->level_pedas)) {
-                $qtyBaru = $item['qty'] + $qtyRequest;
-
-                if ($qtyBaru > $menu->stok) {
-                    return back()->with('gagal', 'Stok "' . $menu->nama_menu . '" hanya tersisa ' . $menu->stok);
-                }
-
-                $keranjang[$index]['qty'] = $qtyBaru;
-                $keranjang[$index]['stok'] = $menu->stok;
-                $keranjang[$index]['kategori'] = $menu->kategori;
-
-                if ($menu->kategori === 'minuman') {
-                    $keranjang[$index]['options'] = $this->normalizeDrinkOptions($keranjang[$index]['options'] ?? []);
-                }
-
-                $found = true;
+        $variasiIndex = null;
+        foreach ($variasi as $index => $varian) {
+            if (($varian['catatan'] ?? '-') === $catatan) {
+                $variasiIndex = $index;
                 break;
             }
         }
 
-        if (!$found) {
-            $keranjang[] = [
-                'id' => $menu->id_menu,
-                'nama' => $menu->nama_menu,
-                'harga' => $menu->harga,
-                'gambar' => $menu->gambar,
-                'qty' => $qtyRequest,
-                'stok' => $menu->stok,
-                'kategori' => $menu->kategori,
-                // 'options' => $menu->kategori === 'minuman' ? $this->getDefaultDrinkOptions() : [],
-                // 'catatan' => $request->level_pedas ?? $request->temperature . ', ' . $request->sugar_level . ', ' . $request->ice_level ?? '-',
-                'catatan' => $request->filled('level_pedas') ? $request->level_pedas : (implode(', ', array_filter([$request->temperature, $request->sugar_level, $request->ice_level])) ?: '-'),
-            ];
+        if ($variasiIndex !== null) {
+            $variasi[$variasiIndex]['qty'] += $qtyRequest;
+        } else {
+            $variasi[] = ['catatan' => $catatan, 'qty' => $qtyRequest];
         }
 
-        session()->put($cartKey, $keranjang);
+        $itemMenu = [
+            'id' => $menu->id_menu,
+            'nama' => $menu->nama_menu,
+            'harga' => $menu->harga,
+            'gambar' => $menu->gambar,
+            'qty' => $qtyMenuSaatIni + $qtyRequest,
+            'stok' => $menu->stok,
+            'kategori' => $menu->kategori,
+            'catatan' => $catatan,
+            'variasi' => array_values($variasi),
+        ];
+
+        if ($menuIndex !== null) {
+            // Satukan baris lama untuk ID menu yang sama; menu berbeda tidak dibatasi jumlahnya.
+            $keranjang = array_values(array_filter(
+                $keranjang,
+                fn ($item) => (string) ($item['id'] ?? '') !== (string) $menu->id_menu
+            ));
+            $keranjang[] = $itemMenu;
+        } else {
+            // Menu dengan ID berbeda selalu menjadi item baru di keranjang.
+            $keranjang[] = $itemMenu;
+        }
+
+        session()->put($cartKey, array_values($keranjang));
 
         return redirect()->route('keranjang')->with('success', 'Ditambahkan ke keranjang!');
     }
@@ -249,7 +285,6 @@ class MenuController extends Controller
     {
         $userId = session('id_pelanggan');
         $cartKey = 'keranjang_' . $userId;
-
         $keranjang = session($cartKey, []);
 
         if (!isset($keranjang[$index])) {
@@ -257,28 +292,51 @@ class MenuController extends Controller
         }
 
         $menu = menuModel::findOrFail($keranjang[$index]['id']);
-        $qty = max(1, (int) $request->qty);
-
-        if ($qty > $menu->stok) {
-            $qty = $menu->stok;
+        $qty = max(1, (int) $request->input('qty', 1));
+        if ($qty > (int) $menu->stok) {
+            $qty = (int) $menu->stok;
         }
 
-        $keranjang[$index]['qty'] = $qty;
         $keranjang[$index]['stok'] = $menu->stok;
         $keranjang[$index]['kategori'] = $menu->kategori;
+        $variasi = $keranjang[$index]['variasi'] ?? [[
+            'catatan' => $keranjang[$index]['catatan'] ?? '-',
+            'qty' => (int) ($keranjang[$index]['qty'] ?? 1),
+        ]];
 
-        if ($menu->kategori === 'minuman') {
-            $options = $request->only(['temperature', 'sugar_level', 'ice_level']);
-            $keranjang[$index]['options'] = $this->normalizeDrinkOptions(
-                !empty($options) ? $options : ($keranjang[$index]['options'] ?? [])
-            );
+        $totalLama = array_sum(array_map(fn ($v) => (int) ($v['qty'] ?? 0), $variasi));
+        $selisih = $qty - $totalLama;
+        if ($selisih > 0) {
+            $lastIndex = count($variasi) - 1;
+            $variasi[$lastIndex]['qty'] = (int) ($variasi[$lastIndex]['qty'] ?? 0) + $selisih;
+        } elseif ($selisih < 0) {
+            $kurangi = abs($selisih);
+            for ($i = count($variasi) - 1; $i >= 0 && $kurangi > 0; $i--) {
+                $tersedia = (int) ($variasi[$i]['qty'] ?? 0);
+                $potong = min($tersedia, $kurangi);
+                $variasi[$i]['qty'] = $tersedia - $potong;
+                $kurangi -= $potong;
+            }
+            $variasi = array_values(array_filter($variasi, fn ($v) => (int) ($v['qty'] ?? 0) > 0));
         }
+
+        if (empty($variasi)) {
+            $variasi = [[
+                'catatan' => $keranjang[$index]['catatan'] ?? '-',
+                'qty' => 1,
+            ]];
+            $qty = 1;
+        }
+
+        $keranjang[$index]['variasi'] = array_values($variasi);
+        $keranjang[$index]['qty'] = array_sum(array_map(fn ($v) => (int) $v['qty'], $variasi));
+        $keranjang[$index]['catatan'] = $variasi[0]['catatan'] ?? '-';
 
         session()->put($cartKey, $keranjang);
 
         return response()->json([
             'success' => true,
-            'qty' => $qty,
+            'qty' => $keranjang[$index]['qty'],
             'options' => $keranjang[$index]['options'] ?? [],
         ]);
     }

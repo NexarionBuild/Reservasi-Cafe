@@ -108,9 +108,19 @@ class XenditCallbackController extends Controller
                 }
 
                 if ($isPelunasan) {
-                    // Retry callback pelunasan tidak boleh menambah total/stok dua kali.
-                    if (strtolower((string) $order->status) === 'selesai') {
+                    // Pelunasan hanya sah setelah pembayaran DP tervalidasi.
+                    // Callback yang dikirim ulang tidak boleh memproses stok/total dua kali.
+                    $currentStatus = strtolower((string) $order->status);
+                    if ($currentStatus === 'selesai') {
                         return 'duplicate';
+                    }
+                    if ($currentStatus !== 'tervalidasi') {
+                        Log::warning('Callback pelunasan diterima untuk transaksi yang belum tervalidasi.', [
+                            'external_id' => $externalId,
+                            'id_transaksi' => $transactionId,
+                            'status_transaksi' => $currentStatus,
+                        ]);
+                        return 'settlement_not_ready';
                     }
 
                     // Potong stok hanya untuk qty tambahan yang belum pernah diproses.
@@ -139,6 +149,19 @@ class XenditCallbackController extends Controller
                 // Callback DP: hanya diproses saat status masih menunggu.
                 if (strtolower((string) $order->status) !== 'menunggu') {
                     return 'duplicate';
+                }
+
+                // If payment arrives after the 30-minute invoice window, do not
+                // silently resurrect a reservation whose table may already have
+                // been reallocated. Payment needs manual reconciliation/refund.
+                if (!empty($order->created_at)
+                    && \Illuminate\Support\Carbon::parse($order->created_at)
+                        ->addMinutes(30)->lessThanOrEqualTo(now())) {
+                    Log::warning('Pembayaran DP diterima setelah batas waktu invoice; perlu pemeriksaan manual.', [
+                        'external_id' => $externalId,
+                        'id_transaksi' => $transactionId,
+                    ]);
+                    return 'late_paid_requires_review';
                 }
 
                 $this->processUnreservedStock($transactionId);

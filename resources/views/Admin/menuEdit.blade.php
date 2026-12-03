@@ -10,7 +10,7 @@
 
         {{-- ALERT --}}
         @if (session('success'))
-            <div class="mb-6 rounded-lg bg-green-100 text-green-700 px-4 py-3">
+            <div class="mb-4 flex items-center gap-3 rounded-lg border border-green-300 bg-green-50 px-4 py-3 text-green-700 shadow-sm">
                 {{ session('success') }}
             </div>
         @endif
@@ -28,7 +28,7 @@
             {{-- GAMBAR SAAT INI --}}
             @if ($menu->gambar)
                 <div class="flex justify-center mb-6">
-                    <img src="{{ asset('storage/' . $menu->gambar) }}"
+                    <img src="{{ ((\Illuminate\Support\Facades\Storage::disk((config('filesystems.default') === 'local' ? 'public' : config('filesystems.default')))->exists($menu->gambar)) ? \Illuminate\Support\Facades\Storage::disk((config('filesystems.default') === 'local' ? 'public' : config('filesystems.default')))->url($menu->gambar) : \Illuminate\Support\Facades\Storage::disk('public')->url($menu->gambar)) }}"
                          class="w-48 h-48 object-cover rounded-xl border shadow">
                 </div>
             @endif
